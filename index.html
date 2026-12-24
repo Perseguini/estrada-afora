@@ -3,17 +3,23 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Estrada Afora | Jogo de Guilherme Perseguini</title>
+<title>Estrada Afora 3D | Jogo de Guilherme Perseguini</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<button id="som">🔊 Som ligado</button>
-<canvas id="tela" width="800" height="450"></canvas>
+<div id="jogo">
+  <canvas id="tela"></canvas>
+  <div id="hud"><span id="vidas"></span><span id="nomeFase"></span><span id="moedas"></span></div>
+  <div id="progresso"><i></i></div>
+  <div id="menu"></div>
+</div>
 <div id="controles">
   <div><button data-t="esq" aria-label="Esquerda">◀</button> <button data-t="dir" aria-label="Direita">▶</button></div>
+  <div><button id="pausa" aria-label="Pausar">⏸</button> <button id="som" aria-label="Som">🔊</button></div>
   <button data-t="pulo" aria-label="Pular">▲</button>
 </div>
-<p>Teclado: setas para andar, espaço para pular. Feito por Guilherme Perseguini.</p>
+<p>Setas ou A/D para andar, espaço para pular, P para pausar. Feito por Guilherme Perseguini.</p>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script src="script.js"></script>
 </body>
 </html>

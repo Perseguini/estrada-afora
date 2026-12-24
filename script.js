@@ -1,243 +1,219 @@
-const c = document.getElementById('tela').getContext('2d');
-const CHAO = 390;
+const CHAO = 390, S = 1/40, $ = s => document.querySelector(s);
 
-// FASES: chao = [início, fim]; plat = [x, y]; cones = [x, mínimo, máximo]
+// x em pixels. b: buracos [início,largura] | p: plataformas [x,y] | m: plataforma móvel (início do buraco de 280)
 const FASES = [
-  { nome:'Saída da cidade', ceu:'#8ecae6',
-    chao:[[0,700],[800,1500],[1600,2400]],
-    plat:[[350,300],[1000,300],[1180,220],[1900,300]],
-    cones:[[550,450,680],[1300,900,1450],[2100,1800,2200]] },
-  { nome:'Serra', ceu:'#f4a261',
-    chao:[[0,500],[610,1000],[1120,1400],[1520,2000],[2110,2800]],
-    plat:[[250,300],[700,290],[1180,300],[1650,290],[1820,210],[2350,300]],
-    cones:[[800,650,960],[1700,1550,1960],[2300,2150,2500],[2550,2450,2680]] },
-  { nome:'Noite na rodovia', ceu:'#3d348b',
-    chao:[[0,400],[520,800],[930,1200],[1330,1650],[1770,2100],[2230,3000]],
-    plat:[[200,300],[600,290],[1020,300],[1420,290],[1850,300],[2400,290],[2580,210]],
-    cones:[[650,540,760],[1050,950,1160],[1500,1350,1610],[1950,1790,2060],[2450,2300,2650],[2700,2600,2850]] }
+ {nome:'Saída da cidade', ceu:'#8ecae6', fim:2200, dica:'Pule em cima dos cones para derrubá-los.',
+  b:[[700,100],[1500,110]], p:[[350,300],[1000,300],[1800,300]], cone:[550,1250,1900]},
+ {nome:'Canteiro de obras', ceu:'#ffd6a5', fim:2500, dica:'Novo: pregos no chão. Pule por cima.',
+  b:[[600,120],[1400,130]], p:[[900,300],[1070,220],[1900,300]], prego:[420,950,1200,1750,2150], cone:[1050,2000]},
+ {nome:'Serra', ceu:'#f4a261', fim:2900, dica:'Novo: pneus rolando na sua direção.',
+  b:[[500,120],[1100,130],[2000,130]], p:[[700,300],[1650,290],[1820,210]], pneu:[950,1800,2600], cone:[800,2350], prego:[1450]},
+ {nome:'Ponte quebrada', ceu:'#90be6d', fim:3000, dica:'Novo: espere a plataforma azul chegar perto.',
+  b:[[1500,130]], m:[500,1900], p:[[1100,300],[2500,300]], cone:[1200,2500], prego:[320,1700,2400]},
+ {nome:'Pedágio', ceu:'#577590', fim:3200, dica:'Novo: cancelas-prensa. Passe quando subirem.',
+  b:[[900,130],[2100,140]], p:[[1500,300],[2500,300]], prensa:[500,1250,1750,2450,2800], pneu:[1900], cone:[700,2900]},
+ {nome:'Noite na rodovia', ceu:'#241e4e', fim:3800, dica:'Tudo junto. Boa sorte!',
+  b:[[450,140],[1700,140],[3100,140]], m:[900,2300], p:[[200,300],[1400,290],[2900,300]],
+  cone:[700,2100,3400], pneu:[1550,2900], prensa:[1300,2750,3550], prego:[300,1950,2650,3350]}
 ];
+const NIVEIS = {facil:{nome:'Fácil',vidas:5,v:.7}, normal:{nome:'Normal',vidas:3,v:1}, dificil:{nome:'Difícil',vidas:2,v:1.45}};
 
-let fase, vidas, moedas, estado = 'inicio', j, cones, itens, fim, cam, t = 0;
+let nivel = 'normal', fase = 0, liberada = 0, vidas = 3, moedas = 0, estado = 'menu', t = 0, inv = 0;
+let j, mundo, chaos, moveis, inimigos, itens, fim, ponto, bandeira, particulas = [], coyote = 0, buffer = 0;
+try{ liberada = +localStorage.getItem('estradaFase') || 0; }catch(e){}
 const tecla = {};
+
+// ---------- CENA 3D ----------
+const R = new THREE.WebGLRenderer({canvas:$('#tela'), antialias:true});
+R.setPixelRatio(Math.min(devicePixelRatio,2)); R.setSize(960,540,false);
+R.shadowMap.enabled = true; R.shadowMap.type = THREE.PCFSoftShadowMap;
+const cena = new THREE.Scene(), cam = new THREE.PerspectiveCamera(45,16/9,.1,200);
+const hemi = new THREE.HemisphereLight(0xffffff,0x445533,.7), sol = new THREE.DirectionalLight(0xfff2d0,.85);
+sol.castShadow = true; sol.shadow.mapSize.set(2048,2048);
+Object.assign(sol.shadow.camera,{left:-18,right:18,top:14,bottom:-10});
+cena.add(hemi,sol,sol.target);
+
+function malha(geo,cor,x=0,y=0,z=0,pai=mundo){
+  const m = new THREE.Mesh(geo,new THREE.MeshStandardMaterial({color:cor,roughness:.7,flatShading:true}));
+  m.position.set(x,y,z); m.castShadow = m.receiveShadow = true; pai.add(m); return m;
+}
+const caixa = (w,h,d,cor,x,y,z,pai) => malha(new THREE.BoxGeometry(w,h,d),cor,x,y,z,pai);
+const cil = (r1,r2,h,cor,x,y,z,pai,n=16) => malha(new THREE.CylinderGeometry(r1,r2,h,n),cor,x,y,z,pai);
+const grupo = (pai=mundo) => { const g = new THREE.Group(); pai.add(g); return g; };
+const roda = (x,y,z,r,pai) => { cil(r,r,.3,'#111',x,y,z,pai).rotation.x = Math.PI/2; cil(r/2.5,r/2.5,.34,'#ced4da',x,y,z,pai).rotation.x = Math.PI/2; };
+
+// caminhoneiro
+const boneco = new THREE.Group(), corpo = grupo(boneco); cena.add(boneco);
+const pernas = [-.16,.16].map(x => { const q = grupo(corpo); q.position.set(x,-.15,0); caixa(.22,.45,.3,'#1d3557',0,-.2,0,q); return q; });
+caixa(.65,.5,.45,'#ef233c',0,.1,0,corpo); caixa(.45,.38,.4,'#f1c27d',0,.55,0,corpo);
+caixa(.5,.14,.45,'#14213d',0,.78,0,corpo); caixa(.25,.06,.4,'#14213d',.32,.73,0,corpo);
+caixa(.05,.08,.08,'#000',.25,.58,.1,corpo);
 
 function carregar(){
   const f = FASES[fase];
-  fim = f.chao[f.chao.length-1][1] - 150;
-  cones = f.cones.map(([x,a,b]) => ({x,a,b,v:1.3+fase*0.4,vivo:true}));
-  itens = [];
-  f.plat.forEach(([x,y]) => [20,60,100].forEach(d => itens.push({x:x+d,y:y-25})));
-  f.chao.slice(1).forEach(([x]) => itens.push({x:x-55,y:280}));
+  if(mundo){ cena.remove(mundo); mundo.traverse(o => { if(o.geometry){ o.geometry.dispose(); o.material.dispose(); } }); }
+  mundo = new THREE.Group(); cena.add(mundo); particulas = [];
+  cena.background = new THREE.Color(f.ceu); cena.fog = new THREE.Fog(f.ceu,22,70);
+  const noite = fase === 5; hemi.intensity = noite?.45:.7; sol.intensity = noite?.5:.85;
+  fim = f.fim; ponto = 60; chaos = []; moveis = []; inimigos = []; itens = [];
+  const buracos = f.b.concat((f.m||[]).map(x => [x,280])).sort((a,b) => a[0]-b[0]);
+  let ini = -400;
+  buracos.concat([[fim+500,0]]).forEach(([x,w]) => {
+    chaos.push([ini,x]); const L = (x-ini)*S, cx = (x+ini)/2*S;
+    caixa(L,3,4,'#343a40',cx,-1.5,0); caixa(L,.12,4.4,'#6c757d',cx,-.05,0);
+    for(let a=ini+30;a<x-50;a+=90) caixa(1,.02,.14,'#ffd60a',a*S+.5,.02,.4);
+    ini = x+w;
+  });
+  const moeda = (x,y) => { const g = grupo(); g.position.set(x*S,(CHAO-y)*S,0); cil(.25,.25,.08,'#ffd60a',0,0,0,g).rotation.x = Math.PI/2; itens.push({x,y,g}); };
+  f.p.forEach(([x,y]) => { caixa(3,.35,2,'#b5723a',(x+60)*S,(CHAO-y)*S-.18,0); [20,60,100].forEach(d => moeda(x+d,y-25)); });
+  f.b.forEach(([x,w]) => [0,w/2,w].forEach((d,i) => moeda(x+d,i===1?270:310)));
+  (f.m||[]).forEach((x,i) => moveis.push({a:x,x,fx:i*2,g:caixa(110*S,.35,2.4,'#219ebc',0,-.18,0)}));
+  const novo = (tipo,x,g) => { const k = {tipo,x,o:x,v:1.3,g,vivo:true}; g.position.x = x*S; inimigos.push(k); };
+  (f.cone||[]).forEach(x => { const g = grupo(); malha(new THREE.ConeGeometry(.38,.9,20),'#f3722c',0,.5,0,g); cil(.24,.28,.14,'#fff',0,.4,0,g); caixa(.85,.1,.85,'#f3722c',0,.05,0,g); novo('cone',x,g); });
+  (f.pneu||[]).forEach(x => { const g = grupo(); g.position.y = .5; malha(new THREE.TorusGeometry(.35,.16,10,24),'#161616',0,0,0,g); caixa(.6,.1,.1,'#adb5bd',0,0,0,g); novo('pneu',x,g); });
+  (f.prego||[]).forEach(x => { const g = grupo(); for(let a=0;a<4;a++) [-.5,.5].forEach(z => malha(new THREE.ConeGeometry(.13,.4,8),'#dee2e6',a*.28-.42,.2,z,g)); novo('prego',x,g); });
+  (f.prensa||[]).forEach(x => { const g = grupo(); caixa(1.2,2.4,2,'#d62828',0,1.2,0,g); caixa(1.3,.25,2.1,'#ffd60a',0,.12,0,g); [-1.2,1.2].forEach(z => caixa(.2,6,.2,'#495057',x*S,3,z)); novo('prensa',x,g); });
+  bandeira = grupo(); bandeira.position.set(fim/2*S,0,-1.6); cil(.06,.06,2.4,'#fff',0,1.2,0,bandeira); bandeira.pano = caixa(.8,.5,.05,'#adb5bd',.4,2.1,0,bandeira);
+  // caminhão da chegada
+  const cm = grupo(); cm.position.x = (fim+60)*S;
+  caixa(.9,1.3,1.8,'#ef233c',0,1.05,0,cm); caixa(.5,.45,1.82,'#a8dadc',-.23,1.35,0,cm); caixa(2.6,1.7,1.9,'#f8f9fa',1.9,1.4,0,cm);
+  [0,1.2,2.7].forEach(x => [-.9,.9].forEach(z => roda(x,.4,z,.4,cm)));
+  // cenário com profundidade: árvores, prédios e montanhas
+  for(let x=-10,i=0;x<fim*S+25;x+=3.5,i++){
+    if(fase===0 || noite){ const h = 2+(i*7%5); caixa(2,h,2,noite?'#3a3a6a':'#adb5bd',x,h/2-1.5,-7-(i%3)); caixa(.4,.4,.1,'#ffd60a',x,h-2.2,-5.9-(i%3)); }
+    else { cil(.15,.2,1.6,'#6f4518',x,-.6,-4-(i%3)); malha(new THREE.ConeGeometry(.9,2.2,7),'#2d6a4f',x,1,-4-(i%3)); }
+    if(i%3===0) malha(new THREE.ConeGeometry(8,9+i%4*2,5),noite?'#2b2d55':'#5c7a89',x,0,-24-(i%2)*8);
+  }
+  caixa(fim*S+80,.2,40,noite?'#1b263b':'#386641',fim*S/2,-3.2,-18);
   nascer();
 }
-function nascer(){ j = {x:60,y:CHAO-46,w:28,h:46,vx:0,vy:0,solo:true,lado:1}; cam = 0; }
-function novo(){ fase = 0; vidas = 3; moedas = 0; carregar(); }
-// ---------- SONS (gerados pelo navegador, sem arquivos) ----------
-let audio, mudo = false;
-function nota(freq, dur, atraso=0, tipo='square', fim=freq){
-  if(!audio || mudo) return;
-  const ini = audio.currentTime + atraso, o = audio.createOscillator(), g = audio.createGain();
-  o.type = tipo;
-  o.frequency.setValueAtTime(freq, ini);
-  o.frequency.exponentialRampToValueAtTime(fim, ini+dur);
-  g.gain.setValueAtTime(0.08, ini);
-  g.gain.exponentialRampToValueAtTime(0.001, ini+dur);
-  o.connect(g).connect(audio.destination);
-  o.start(ini); o.stop(ini+dur);
-}
-const sons = {
-  pulo:  () => nota(260,0.18,0,'square',620),
-  moeda: () => { nota(990,0.08); nota(1320,0.18,0.07); },
-  pisar: () => nota(200,0.15,0,'triangle',60),
-  morte: () => [520,390,290,180].forEach((f,i) => nota(f,0.18,i*0.14,'sawtooth',f*0.7)),
-  fase:  () => [523,659,784,1047].forEach((f,i) => nota(f,0.16,i*0.1))
-};
+function nascer(){ j = {x:ponto,y:CHAO-46,w:28,h:46,vy:0,solo:true,lado:1}; inv = 90; }
 
-// ---------- MORTE: partículas, giro e tremor ----------
-let particulas = [], morte = 0, tremor = 0;
-function explodir(x,y,cores,n){
-  for(let i=0;i<n;i++) particulas.push({x,y,vx:Math.random()*10-5,vy:Math.random()*-9,
-    vida:40+Math.random()*30,r:2+Math.random()*4,cor:cores[i%cores.length]});
+// ---------- SONS ----------
+let audio, mudo = false;
+function nota(f,d=.15,atraso=0,tipo='square'){
+  if(!audio || mudo) return;
+  const i = audio.currentTime+atraso, o = audio.createOscillator(), g = audio.createGain();
+  o.type = tipo; o.frequency.value = f; g.gain.setValueAtTime(.07,i); g.gain.exponentialRampToValueAtTime(.001,i+d);
+  o.connect(g).connect(audio.destination); o.start(i); o.stop(i+d);
+}
+const melodia = (fs,tipo) => fs.forEach((f,i) => nota(f,.16,i*.1,tipo));
+
+// ---------- TELAS ----------
+function menu(titulo,msg,botoes,escolhas){
+  const m = $('#menu'); m.hidden = false;
+  m.innerHTML = `<h1>${titulo}</h1><div>${msg}</div>`;
+  const linha = lista => { const d = document.createElement('div'); d.className = 'linha'; m.append(d);
+    lista.forEach(([txt,acao,ativo,off]) => { const b = document.createElement('button'); b.textContent = txt; b.onclick = acao; b.disabled = !!off; if(ativo) b.className = 'ativo'; d.append(b); }); };
+  if(escolhas){
+    linha(Object.entries(NIVEIS).map(([k,n]) => [`${n.nome} (${n.vidas} vidas)`, () => { nivel = k; inicio(); }, k===nivel]));
+    linha(FASES.map((f,i) => [`${i+1}. ${f.nome}`, () => iniciar(i), false, i>liberada]));
+  }
+  linha(botoes);
+}
+function inicio(){ estado = 'menu'; menu('Estrada Afora 3D','Chegue até o caminhão. Escolha a dificuldade e a fase:',[],true); }
+function iniciar(i){
+  audio = audio || new (window.AudioContext||window.webkitAudioContext)(); audio.resume();
+  fase = i; vidas = NIVEIS[nivel].vidas; moedas = 0; carregar(); apresentar();
+}
+function apresentar(){ estado = 'aviso'; menu(`Fase ${fase+1}: ${FASES[fase].nome}`,FASES[fase].dica,[['Jogar',jogar],['Menu',inicio]]); }
+function jogar(){ estado = 'jogo'; $('#menu').hidden = true; document.activeElement.blur(); }
+function pausar(){ if(estado === 'jogo'){ estado = 'pausa'; menu('Pausado','',[['Continuar',jogar],['Menu',inicio]]); } else if(estado === 'pausa') jogar(); }
+
+function explodir(x,y,cor,n){
+  for(let i=0;i<n;i++) particulas.push({g:caixa(.14,.14,.14,cor,x*S,(CHAO-y)*S,0),vx:Math.random()*.2-.1,vy:Math.random()*.2,vida:40});
 }
 function perder(){
-  estado = 'morrendo'; morte = 90; tremor = 20; vidas--;
-  j.y = Math.min(j.y, 420); j.vy = -13;
-  explodir(j.x+14, j.y+20, ['#d62828','#fca311','#fff'], 45);
-  sons.morte();
+  if(inv > 0 && j.y < 450) return;
+  vidas--; explodir(j.x+14,j.y+20,'#ef233c',30); melodia([390,290,180],'sawtooth');
+  if(vidas > 0) return nascer();
+  estado = 'fim'; menu('Fim de viagem','Suas vidas acabaram.',[['Tentar esta fase',() => iniciar(fase)],['Menu',inicio]]);
 }
 
+// ---------- LÓGICA ----------
 function atualizar(){
-  t++;
-  tremor *= 0.9;
-  particulas.forEach(p => { p.x += p.vx; p.y += p.vy; p.vy += 0.35; p.vida--; });
+  particulas.forEach(p => { p.g.position.x += p.vx; p.g.position.y += p.vy; p.vy -= .01; if(--p.vida <= 0) mundo.remove(p.g); });
   particulas = particulas.filter(p => p.vida > 0);
-  if(estado === 'morrendo'){
-    j.vy += 0.55; j.y += j.vy;
-    if(--morte <= 0){
-      if(vidas <= 0) estado = 'derrota';
-      else { nascer(); estado = 'jogo'; }
-    }
-    return;
-  }
   if(estado !== 'jogo') return;
-  const f = FASES[fase];
-  j.vx = (tecla.dir?4.5:0) - (tecla.esq?4.5:0);
-  if(j.vx) j.lado = Math.sign(j.vx);
-  if(tecla.pulo && j.solo){ j.vy = -12.5; j.solo = false; sons.pulo(); }
-  j.vy = Math.min(j.vy+0.6, 12);
-  j.x = Math.max(0, j.x+j.vx);
-  const antes = j.y + j.h;
-  j.y += j.vy; j.solo = false;
-  const pisos = f.chao.map(([a,b]) => [a,b,CHAO]).concat(f.plat.map(([x,y]) => [x,x+120,y]));
-  for(const [a,b,y] of pisos){
-    if(j.vy >= 0 && antes <= y && j.y+j.h >= y && j.x+j.w > a && j.x < b){ j.y = y-j.h; j.vy = 0; j.solo = true; }
-  }
-  if(j.y > 450) return perder();
-  for(const k of cones){
-    if(!k.vivo) continue;
-    k.x += k.v;
-    if(k.x < k.a || k.x > k.b) k.v *= -1;
-    if(j.x+j.w > k.x+4 && j.x < k.x+26 && j.y+j.h > CHAO-30){
-      if(j.vy > 0 && antes <= CHAO-18){ k.vivo = false; j.vy = -9; sons.pisar(); explodir(k.x+15,CHAO-15,['#f3722c','#fff'],18); }
-      else return perder();
-    }
+  t++; inv--;
+  const vel = NIVEIS[nivel].v;
+  moveis.forEach(m => { const antes = m.x; m.x = m.a+85 + Math.sin(t*.022*vel+m.fx)*80; m.dx = m.x-antes; m.g.position.x = (m.x+55)*S; });
+  const dx = (tecla.dir?4.5:0)-(tecla.esq?4.5:0);
+  if(dx) j.lado = Math.sign(dx);
+  // tolerância na borda (coyote) e pulo apertado um pouco antes (buffer)
+  coyote = j.solo ? 7 : coyote-1; buffer--;
+  if(buffer > 0 && coyote > 0){ j.vy = -12.5; coyote = buffer = 0; nota(520,.15); }
+  j.vy = Math.min(j.vy+.6,12); j.x = Math.max(0,j.x+dx);
+  const antes = j.y+j.h; j.y += j.vy; j.solo = false;
+  const pisos = chaos.map(([a,b]) => [a,b,CHAO]).concat(FASES[fase].p.map(([x,y]) => [x,x+120,y]), moveis.map(m => [m.x,m.x+110,CHAO,m.dx]));
+  for(const [a,b,y,leva] of pisos) if(j.vy >= 0 && antes <= y && j.y+j.h >= y && j.x+j.w > a && j.x < b){ j.y = y-j.h; j.vy = 0; j.solo = true; j.x += leva||0; }
+  if(j.y > 470) return perder();
+  for(const k of inimigos){
+    let meia = 14, topo = CHAO-30, base = CHAO;
+    if(k.tipo === 'cone'){ k.x += k.v*vel; if(Math.abs(k.x-k.o) > 90){ k.x = k.o+Math.sign(k.x-k.o)*90; k.v *= -1; } }
+    if(k.tipo === 'pneu'){ k.x -= 2.4*vel; if(k.x < k.o-280) k.x = k.o+200; k.g.rotation.z += .12*vel; topo = CHAO-36; }
+    if(k.tipo === 'prego'){ meia = 20; topo = CHAO-14; }
+    if(k.tipo === 'prensa'){ const alto = Math.max(0,Math.min(1,Math.sin(t*.035*vel+k.o)+.5))*130; base = CHAO-alto; topo = base-96; meia = 24; k.g.position.y = alto*S; }
+    k.g.position.x = k.x*S;
+    if(!k.vivo || j.x+j.w <= k.x-meia || j.x >= k.x+meia || j.y+j.h <= topo || j.y >= base) continue;
+    if(k.tipo === 'cone' && j.vy > 0 && antes <= CHAO-14){ k.vivo = false; k.g.visible = false; j.vy = -9; nota(150,.15,0,'triangle'); explodir(k.x,CHAO-15,'#f3722c',14); }
+    else if(inv <= 0) return perder();
   }
   itens = itens.filter(m => {
-    const pegou = m.x > j.x-9 && m.x < j.x+j.w+9 && m.y > j.y-9 && m.y < j.y+j.h+9;
-    if(pegou){ moedas++; sons.moeda(); explodir(m.x,m.y,['#ffd60a','#fff'],8); }
+    const pegou = m.x > j.x-10 && m.x < j.x+j.w+10 && m.y > j.y-10 && m.y < j.y+j.h+10;
+    if(pegou){ moedas++; mundo.remove(m.g); nota(1100,.12); }
     return !pegou;
   });
+  if(ponto === 60 && j.x > fim/2 && j.solo && chaos.some(([a,b]) => j.x > a && j.x < b-30)){ ponto = fim/2; bandeira.pano.material.color.set('#2dc653'); melodia([660,880]); }
   if(j.x > fim){
-    sons.fase();
-    if(fase < FASES.length-1){ fase++; carregar(); estado = 'proxima'; }
-    else estado = 'vitoria';
+    melodia([523,659,784,1047]);
+    liberada = Math.max(liberada,Math.min(fase+1,FASES.length-1));
+    try{ localStorage.setItem('estradaFase',liberada); }catch(e){}
+    if(fase < FASES.length-1){ fase++; carregar(); apresentar(); }
+    else { estado = 'fim'; menu('Entrega feita!',`Você juntou ${moedas} moedas.`,[['Menu',inicio]]); }
   }
-  cam = Math.max(0, Math.min(j.x-300, fim+150-800));
 }
-
-function ret(x,y,w,h,cor){ c.fillStyle = cor; c.fillRect(x,y,w,h); }
-function bola(x,y,r,cor){ c.fillStyle = cor; c.beginPath(); c.arc(x,y,r,0,7); c.fill(); }
-function texto(s,x,y,tam,alinha='center'){
-  c.font = `bold ${tam}px Segoe UI, sans-serif`; c.textAlign = alinha;
-  c.lineWidth = 4; c.strokeStyle = '#14213d'; c.strokeText(s,x,y);
-  c.fillStyle = '#fff'; c.fillText(s,x,y);
-}
-
-// bloco com face de cima e lateral, para dar profundidade
-function poli(cor,pts){ c.fillStyle = cor; c.beginPath(); pts.forEach(([x,y]) => c.lineTo(x,y)); c.fill(); }
-function bloco(x,y,w,h,frente,topo,lado,p=16){
-  poli(topo,[[x,y],[x+p,y-p],[x+w+p,y-p],[x+w,y]]);
-  poli(lado,[[x+w,y],[x+w+p,y-p],[x+w+p,y+h-p],[x+w,y+h]]);
-  ret(x,y,w,h,frente);
-}
-function degrade(y1,y2,a,b){ const g = c.createLinearGradient(0,y1,0,y2); g.addColorStop(0,a); g.addColorStop(1,b); return g; }
-function sombra(x,y,r){ c.fillStyle = 'rgba(0,0,0,.3)'; c.beginPath(); c.ellipse(x,y,r,r/3.5,0,0,7); c.fill(); }
 
 function desenhar(){
-  const f = FASES[fase];
-  ret(0,0,800,450,degrade(0,450,f.ceu,'#fde8c8'));
-  bola(680,90,38,'rgba(255,240,180,.9)');
-  // montanhas em 3 camadas: as mais distantes andam mais devagar
-  [[0.1,180,'#8d99ae'],[0.25,240,'#5c7a89'],[0.45,310,'#386641']].forEach(([v,topo,cor]) => {
-    for(let i=-1;i<6;i++){
-      const x = i*240 - (cam*v)%240;
-      poli(cor,[[x-60,450],[x+120,topo],[x+300,450]]);
-      poli('rgba(0,0,0,.15)',[[x+120,topo],[x+300,450],[x+150,450]]);
-    }
-  });
-  c.save();
-  c.translate(-cam + (Math.random()-.5)*tremor, (Math.random()-.5)*tremor);
-  f.chao.forEach(([a,b]) => {
-    bloco(a,CHAO,b-a,70,degrade(CHAO,450,'#495057','#16181b'),'#6c757d','#212529');
-    for(let x=a+10;x<b-40;x+=70) poli('#ffd60a',[[x+6,CHAO-10],[x+42,CHAO-10],[x+36,CHAO-5],[x,CHAO-5]]);
-  });
-  f.plat.forEach(([x,y]) => bloco(x,y,120,18,degrade(y,y+18,'#b5723a','#6f4518'),'#e0b084','#5a3510',12));
-  itens.forEach(m => {
-    const giro = Math.abs(Math.sin(t/12 + m.x)), y = m.y + Math.sin(t/15 + m.x)*3;
-    [['#b07d00',11,3],['#ffd60a',11,0],['#fff3a0',5,0]].forEach(([cor,r,d]) => {
-      c.fillStyle = cor; c.beginPath(); c.ellipse(m.x+d,y,r*giro+1,r,0,0,7); c.fill();
-    });
-  });
-  cones.filter(k => k.vivo).forEach(k => {
-    sombra(k.x+17,CHAO-2,18);
-    poli('#f3722c',[[k.x+15,CHAO-34],[k.x+15,CHAO-3],[k.x+2,CHAO-3]]);
-    poli('#b5460f',[[k.x+15,CHAO-34],[k.x+28,CHAO-3],[k.x+15,CHAO-3]]);
-    ret(k.x+8,CHAO-18,14,5,'#fff');
-    bloco(k.x,CHAO-5,28,5,'#f3722c','#ff9f5a','#b5460f',5);
-  });
-  // caminhão da chegada
-  sombra(fim+75,CHAO-2,85);
-  bloco(fim+42,CHAO-85,90,64,degrade(CHAO-85,CHAO-20,'#fff','#adb5bd'),'#fff','#868e96');
-  bloco(fim+5,CHAO-64,37,43,degrade(CHAO-64,CHAO-20,'#ef233c','#8d0801'),'#ff6b6b','#6a040f',10);
-  ret(fim+10,CHAO-58,20,15,'#a8dadc');
-  [22,68,112].forEach(d => { bola(fim+d,CHAO-12,13,'#111'); bola(fim+d,CHAO-12,5,'#ced4da'); });
-  // caminhoneiro
-  if(j.solo && estado !== 'morrendo') sombra(j.x+16,j.y+j.h,18);
-  c.save();
-  c.translate(j.x+14,j.y+23);
-  if(estado === 'morrendo') c.rotate((90-morte)*0.25);
-  c.translate(-14,-23);
-  const p = j.vx && j.solo ? (Math.floor(t/6)%2)*5 : 0;
-  bloco(3,34,9,12-p,'#1d3557','#457b9d','#0b1a30',4);
-  bloco(16,34,9,7+p,'#1d3557','#457b9d','#0b1a30',4);
-  bloco(0,17,28,19,degrade(17,36,'#ef233c','#8d0801'),'#ff6b6b','#6a040f',6);
-  bloco(5,3,18,15,'#f1c27d','#ffdca8','#c68642',4);
-  bloco(4,0,20,6,'#14213d','#3a506b','#000',5);
-  ret(j.lado>0?20:-2,4,10,3,'#14213d');
-  if(estado === 'morrendo') texto('x x',14,14,11);
-  else ret(j.lado>0?17:8,8,3,3,'#000');
-  c.restore();
-  particulas.forEach(p => bola(p.x,p.y,p.r,p.cor));
-  c.restore();
-  if(morte > 75 && estado === 'morrendo') ret(0,0,800,450,`rgba(214,40,40,${(morte-75)/25})`);
-
-  texto(`Vidas: ${vidas}   Moedas: ${moedas}`,15,30,20,'left');
-  texto(`Fase ${fase+1}: ${f.nome}`,785,30,20,'right');
-  const msg = {inicio:['Estrada Afora','Chegue até o caminhão. Pule em cima dos cones!'],
-    proxima:['Fase concluída!','Próxima: '+f.nome],
-    derrota:['Fim de viagem','Suas vidas acabaram'],
-    vitoria:['Entrega feita!',`Você juntou ${moedas} moedas`]}[estado];
-  if(msg){
-    ret(0,0,800,450,'rgba(20,33,61,.75)');
-    texto(msg[0],400,180,48); texto(msg[1],400,235,22); texto('Toque na tela ou aperte espaço',400,310,18);
-  }
+  const x = j.x*S, camX = Math.max(8,x+3);
+  boneco.position.set(x+.35,(CHAO-j.y-j.h)*S+.6,0);
+  boneco.visible = inv <= 0 || inv%10 < 6;
+  corpo.rotation.y += ((j.lado>0?-.35:Math.PI+.35)-corpo.rotation.y)*.2;
+  const passo = (tecla.dir||tecla.esq) && j.solo && estado === 'jogo' ? Math.sin(t*.35)*.7 : 0;
+  pernas[0].rotation.z = passo; pernas[1].rotation.z = -passo;
+  itens.forEach(m => m.g.rotation.y += .05);
+  cam.position.set(camX-3,5,13); cam.lookAt(camX,1.8,0);
+  sol.position.set(camX-6,14,9); sol.target.position.set(camX,0,0);
+  $('#vidas').textContent = '❤'.repeat(Math.max(0,vidas));
+  $('#moedas').textContent = `🪙 ${moedas}`;
+  $('#nomeFase').textContent = `Fase ${fase+1}/${FASES.length}`;
+  $('#progresso i').style.width = Math.min(100,j.x/fim*100)+'%';
+  R.render(cena,cam);
 }
 
-function continuar(){
-  audio = audio || new (window.AudioContext || window.webkitAudioContext)();
-  audio.resume();
-  if(estado === 'jogo' || estado === 'morrendo') return;
-  if(estado === 'derrota' || estado === 'vitoria') novo();
-  estado = 'jogo';
-}
-const mapa = {ArrowLeft:'esq',ArrowRight:'dir',ArrowUp:'pulo',' ':'pulo'};
+// ---------- CONTROLES ----------
+const mapa = {arrowleft:'esq',a:'esq',arrowright:'dir',d:'dir',arrowup:'pulo',w:'pulo',' ':'pulo'};
+function aperta(k){ tecla[k] = true; if(k === 'pulo') buffer = 8; }
 addEventListener('keydown', e => {
-  const k = mapa[e.key]; if(!k) return;
-  e.preventDefault(); tecla[k] = true;
-  if(k === 'pulo' && !e.repeat) continuar();
+  const n = e.key.toLowerCase();
+  if(n === 'p' || n === 'escape') return pausar();
+  if(estado !== 'jogo' || !mapa[n]) return;
+  e.preventDefault(); if(!e.repeat) aperta(mapa[n]);
 });
-addEventListener('keyup', e => { if(mapa[e.key]) tecla[mapa[e.key]] = false; });
-addEventListener('blur', () => Object.keys(tecla).forEach(k => tecla[k] = false));
+addEventListener('keyup', e => { const k = mapa[e.key.toLowerCase()]; if(k) tecla[k] = false; });
+addEventListener('blur', () => { for(const k in tecla) tecla[k] = false; if(estado === 'jogo') pausar(); });
 document.querySelectorAll('[data-t]').forEach(b => {
-  const solta = () => tecla[b.dataset.t] = false;
-  b.addEventListener('pointerdown', e => { e.preventDefault(); tecla[b.dataset.t] = true; if(b.dataset.t==='pulo') continuar(); });
-  ['pointerup','pointercancel','pointerleave'].forEach(ev => b.addEventListener(ev, solta));
+  b.addEventListener('pointerdown', e => { e.preventDefault(); aperta(b.dataset.t); });
+  ['pointerup','pointercancel','pointerleave'].forEach(ev => b.addEventListener(ev, () => tecla[b.dataset.t] = false));
   b.addEventListener('contextmenu', e => e.preventDefault());
 });
-document.getElementById('tela').addEventListener('pointerdown', continuar);
-
-const botaoSom = document.getElementById('som');
-botaoSom.addEventListener('click', () => {
-  mudo = !mudo;
-  botaoSom.textContent = mudo ? '🔇 Som desligado' : '🔊 Som ligado';
-  botaoSom.blur();
-});
+$('#pausa').onclick = e => { e.target.blur(); pausar(); };
+$('#som').onclick = e => { mudo = !mudo; e.target.textContent = mudo?'🔇':'🔊'; e.target.blur(); };
 
 let ultimo = 0, sobra = 0;
 function loop(agora){
-  sobra += Math.min(agora-ultimo, 100); ultimo = agora;
+  sobra += Math.min(agora-ultimo,100); ultimo = agora;
   while(sobra >= 1000/60){ atualizar(); sobra -= 1000/60; }
-  desenhar();
-  requestAnimationFrame(loop);
+  desenhar(); requestAnimationFrame(loop);
 }
-novo();
-requestAnimationFrame(loop);
+carregar(); inicio(); requestAnimationFrame(loop);
