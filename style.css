@@ -15,3 +15,7 @@ button:disabled{opacity:.35}
 #menu button,#pausa,#som{width:auto;height:auto;min-width:44px;font-size:14px;font-weight:700;padding:8px 12px;border-radius:8px}
 #menu button.ativo{background:#fff}
 p{font-size:13px;text-align:center}
+.s3d{display:none}
+.em3d .s3d{display:inline-block}
+#virar{width:auto;font-size:16px;font-weight:700;padding:8px 12px;height:auto;border-radius:8px;background:#fff}
+@media(max-width:600px){#controles{flex-wrap:wrap;gap:6px}#controles button{min-width:44px}button{width:58px}}

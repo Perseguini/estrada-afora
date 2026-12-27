@@ -2,7 +2,7 @@ const CHAO = 390, S = 1/40, $ = s => document.querySelector(s);
 
 // x em pixels. b: buracos [início,largura] | p: plataformas [x,y] | m: plataforma móvel (início do buraco de 280)
 const FASES = [
- {nome:'Saída da cidade', ceu:'#8ecae6', fim:2200, dica:'Pule em cima dos cones para derrubá-los.',
+ {nome:'Saída da cidade', ceu:'#8ecae6', fim:2200, dica:'Muro no caminho? Aperte E (ou 2D/3D) para passar pelo lado. Bata nas caixas por baixo!',
   b:[[700,100],[1500,110]], p:[[350,300],[1000,300],[1800,300]], cone:[550,1250,1900]},
  {nome:'Canteiro de obras', ceu:'#ffd6a5', fim:2500, dica:'Novo: pregos no chão. Pule por cima.',
   b:[[600,120],[1400,130]], p:[[900,300],[1070,220],[1900,300]], prego:[420,950,1200,1750,2150], cone:[1050,2000]},
@@ -22,6 +22,15 @@ let nivel = 'normal', fase = 0, liberada = 0, vidas = 3, moedas = 0, estado = 'm
 let j, mundo, chaos, moveis, inimigos, itens, fim, ponto, bandeira, particulas = [], coyote = 0, buffer = 0;
 try{ liberada = +localStorage.getItem('estradaFase') || 0; }catch(e){}
 const tecla = {};
+let v3d = false, mix = 0, muros = [], lado3d;
+let turbo = 0, caixas = [];
+const CAIXAS = [[220,900],[250,1700],[300,1500],[200,1350],[300,1650],[600,2100]];
+const MUROS = [1130,1650,1380,950,1080,2200];
+function virar(){
+  if(estado !== 'jogo') return;
+  v3d = !v3d; j.z = 0; for(const k in tecla) tecla[k] = false;
+  document.body.classList.toggle('em3d',v3d); melodia(v3d?[330,494,659]:[659,494,330],'triangle');
+}
 
 // ---------- CENA 3D ----------
 const R = new THREE.WebGLRenderer({canvas:$('#tela'), antialias:true});
@@ -73,6 +82,17 @@ function carregar(){
   (f.pneu||[]).forEach(x => { const g = grupo(); g.position.y = .5; malha(new THREE.TorusGeometry(.35,.16,10,24),'#161616',0,0,0,g); caixa(.6,.1,.1,'#adb5bd',0,0,0,g); novo('pneu',x,g); });
   (f.prego||[]).forEach(x => { const g = grupo(); for(let a=0;a<4;a++) [-.5,.5].forEach(z => malha(new THREE.ConeGeometry(.13,.4,8),'#dee2e6',a*.28-.42,.2,z,g)); novo('prego',x,g); });
   (f.prensa||[]).forEach(x => { const g = grupo(); caixa(1.2,2.4,2,'#d62828',0,1.2,0,g); caixa(1.3,.25,2.1,'#ffd60a',0,.12,0,g); [-1.2,1.2].forEach(z => caixa(.2,6,.2,'#495057',x*S,3,z)); novo('prensa',x,g); });
+  // muro de carga: fecha a pista em 2D, mas tem passagem lateral em 3D
+  muros = [MUROS[fase]].map(x => { const lado = fase%2 ? -1 : 1;
+    for(let a=0;a<7;a++) for(let b=0;b<3;b++) caixa(.72,.9,.96,(a+b)%2?'#8d5524':'#a86b32',(x+15)*S,.46+a*.93,lado*(-1.7+b),mundo);
+    const seta = malha(new THREE.ConeGeometry(.3,.7,4),'#2dc653',(x-10)*S,.6,lado*1.5); seta.rotation.z = -Math.PI/2;
+    return {x,lado}; });
+  lado3d = grupo();
+  for(let x=0;x<fim*S+25;x+=6){ cil(.06,.08,3,'#adb5bd',x,1.5,3.2,lado3d); caixa(.2,.15,.8,'#ffd60a',x,3,2.9,lado3d); caixa(3,.5,.15,'#dee2e6',x,.3,-2.6,lado3d); }
+  // caixas de carga: a primeira de cada fase dá turbo, a outra dá moedas
+  caixas = CAIXAS[fase].map((x,i) => { const g = grupo(); g.position.set((x+20)*S,(CHAO-255)*S,0);
+    caixa(1,.75,1,i?'#c68642':'#219ebc',0,0,0,g); caixa(1.05,.14,1.05,'#ffd60a',0,0,0,g);
+    return {x,g,cafe:!i,cheia:true}; });
   bandeira = grupo(); bandeira.position.set(fim/2*S,0,-1.6); cil(.06,.06,2.4,'#fff',0,1.2,0,bandeira); bandeira.pano = caixa(.8,.5,.05,'#adb5bd',.4,2.1,0,bandeira);
   // caminhão da chegada
   const cm = grupo(); cm.position.x = (fim+60)*S;
@@ -87,7 +107,7 @@ function carregar(){
   caixa(fim*S+80,.2,40,noite?'#1b263b':'#386641',fim*S/2,-3.2,-18);
   nascer();
 }
-function nascer(){ j = {x:ponto,y:CHAO-46,w:28,h:46,vy:0,solo:true,lado:1}; inv = 90; }
+function nascer(){ turbo = 0; v3d = false; document.body.classList.remove('em3d'); j = {z:0,x:ponto,y:CHAO-46,w:28,h:46,vy:0,solo:true,lado:1}; inv = 90; }
 
 // ---------- SONS ----------
 let audio, mudo = false;
@@ -138,15 +158,33 @@ function atualizar(){
   t++; inv--;
   const vel = NIVEIS[nivel].v;
   moveis.forEach(m => { const antes = m.x; m.x = m.a+85 + Math.sin(t*.022*vel+m.fx)*80; m.dx = m.x-antes; m.g.position.x = (m.x+55)*S; });
-  const dx = (tecla.dir?4.5:0)-(tecla.esq?4.5:0);
+  const frente = v3d ? tecla.cima : tecla.dir, tras = v3d ? tecla.baixo : tecla.esq;
+  if(turbo > 0) turbo--;
+  const passoX = turbo ? 6.5 : 4.5, dx = (frente?passoX:0)-(tras?passoX:0), xVelho = j.x;
+  if(v3d) j.z = Math.max(-1.9,Math.min(1.9,j.z+((tecla.dir?1:0)-(tecla.esq?1:0))*.09));
   if(dx) j.lado = Math.sign(dx);
   // tolerância na borda (coyote) e pulo apertado um pouco antes (buffer)
   coyote = j.solo ? 7 : coyote-1; buffer--;
   if(buffer > 0 && coyote > 0){ j.vy = -12.5; coyote = buffer = 0; nota(520,.15); }
   j.vy = Math.min(j.vy+.6,12); j.x = Math.max(0,j.x+dx);
+  for(const m of muros){
+    const dentro = a => a+j.w > m.x && a < m.x+30, livre = v3d && j.z*m.lado > .95;
+    if(!dentro(j.x) || livre) continue;
+    if(v3d && dentro(xVelho)) j.z = m.lado*.96;
+    else j.x = xVelho+j.w/2 < m.x+15 ? m.x-j.w : m.x+30;
+  }
   const antes = j.y+j.h; j.y += j.vy; j.solo = false;
   const pisos = chaos.map(([a,b]) => [a,b,CHAO]).concat(FASES[fase].p.map(([x,y]) => [x,x+120,y]), moveis.map(m => [m.x,m.x+110,CHAO,m.dx]));
-  for(const [a,b,y,leva] of pisos) if(j.vy >= 0 && antes <= y && j.y+j.h >= y && j.x+j.w > a && j.x < b){ j.y = y-j.h; j.vy = 0; j.solo = true; j.x += leva||0; }
+  for(const [a,b,y,leva] of pisos) if((!v3d || y === CHAO || Math.abs(j.z) < 1.25) && j.vy >= 0 && antes <= y && j.y+j.h >= y && j.x+j.w > a && j.x < b){ j.y = y-j.h; j.vy = 0; j.solo = true; j.x += leva||0; }
+  for(const c of caixas){
+    if((v3d && Math.abs(j.z) > .7) || j.x+j.w <= c.x || j.x >= c.x+40) continue;
+    if(j.vy < 0 && antes-j.h >= 270 && j.y <= 270){ // cabeçada por baixo
+      j.y = 270; j.vy = 1;
+      if(!c.cheia) continue;
+      c.cheia = false; c.g.children[0].material.color.set('#6c757d'); explodir(c.x+20,235,'#ffd60a',16);
+      if(c.cafe){ turbo = 360; melodia([523,659,784,1047,1319]); } else { moedas += 5; melodia([1100,1400]); }
+    } else if(j.vy >= 0 && antes <= 240 && j.y+j.h >= 240){ j.y = 240-j.h; j.vy = 0; j.solo = true; }
+  }
   if(j.y > 470) return perder();
   for(const k of inimigos){
     let meia = 14, topo = CHAO-30, base = CHAO;
@@ -155,12 +193,14 @@ function atualizar(){
     if(k.tipo === 'prego'){ meia = 20; topo = CHAO-14; }
     if(k.tipo === 'prensa'){ const alto = Math.max(0,Math.min(1,Math.sin(t*.035*vel+k.o)+.5))*130; base = CHAO-alto; topo = base-96; meia = 24; k.g.position.y = alto*S; }
     k.g.position.x = k.x*S;
+    if(v3d && Math.abs(j.z) > {cone:.65,pneu:.55,prego:.8,prensa:1.25}[k.tipo]) continue;
     if(!k.vivo || j.x+j.w <= k.x-meia || j.x >= k.x+meia || j.y+j.h <= topo || j.y >= base) continue;
+    if(turbo){ if(k.tipo !== 'prensa' && k.tipo !== 'prego'){ k.vivo = false; k.g.visible = false; explodir(k.x,CHAO-15,'#f3722c',14); } continue; }
     if(k.tipo === 'cone' && j.vy > 0 && antes <= CHAO-14){ k.vivo = false; k.g.visible = false; j.vy = -9; nota(150,.15,0,'triangle'); explodir(k.x,CHAO-15,'#f3722c',14); }
     else if(inv <= 0) return perder();
   }
   itens = itens.filter(m => {
-    const pegou = m.x > j.x-10 && m.x < j.x+j.w+10 && m.y > j.y-10 && m.y < j.y+j.h+10;
+    const pegou = (!v3d || Math.abs(j.z) < .7) && m.x > j.x-10 && m.x < j.x+j.w+10 && m.y > j.y-10 && m.y < j.y+j.h+10;
     if(pegou){ moedas++; mundo.remove(m.g); nota(1100,.12); }
     return !pegou;
   });
@@ -176,27 +216,30 @@ function atualizar(){
 
 function desenhar(){
   const x = j.x*S, camX = Math.max(8,x+3);
-  boneco.position.set(x+.35,(CHAO-j.y-j.h)*S+.6,0);
+  mix += ((v3d?1:0)-mix)*.12;
+  const L = THREE.MathUtils.lerp, y = (CHAO-j.y-j.h)*S, z = j.z*mix;
+  boneco.position.set(x+.35,y+.6,z); lado3d.visible = mix > .5;
   boneco.visible = inv <= 0 || inv%10 < 6;
-  corpo.rotation.y += ((j.lado>0?-.35:Math.PI+.35)-corpo.rotation.y)*.2;
-  const passo = (tecla.dir||tecla.esq) && j.solo && estado === 'jogo' ? Math.sin(t*.35)*.7 : 0;
+  corpo.rotation.y += ((v3d?0:j.lado>0?-.35:Math.PI+.35)-corpo.rotation.y)*.2;
+  const passo = (v3d?tecla.cima||tecla.baixo||tecla.dir||tecla.esq:tecla.dir||tecla.esq) && j.solo && estado === 'jogo' ? Math.sin(t*.35)*.7 : 0;
   pernas[0].rotation.z = passo; pernas[1].rotation.z = -passo;
   itens.forEach(m => m.g.rotation.y += .05);
-  cam.position.set(camX-3,5,13); cam.lookAt(camX,1.8,0);
+  cam.position.set(L(camX-3,x-7,mix),L(5,y*.5+4.5,mix),L(13,z*.6,mix)); cam.lookAt(L(camX,x+5,mix),L(1.8,y*.5+.8,mix),z*.4*mix);
   sol.position.set(camX-6,14,9); sol.target.position.set(camX,0,0);
   $('#vidas').textContent = '❤'.repeat(Math.max(0,vidas));
-  $('#moedas').textContent = `🪙 ${moedas}`;
+  $('#moedas').textContent = (turbo ? `⚡ ${Math.ceil(turbo/60)}s  ` : '')+`🪙 ${moedas}`;
   $('#nomeFase').textContent = `Fase ${fase+1}/${FASES.length}`;
   $('#progresso i').style.width = Math.min(100,j.x/fim*100)+'%';
   R.render(cena,cam);
 }
 
 // ---------- CONTROLES ----------
-const mapa = {arrowleft:'esq',a:'esq',arrowright:'dir',d:'dir',arrowup:'pulo',w:'pulo',' ':'pulo'};
-function aperta(k){ tecla[k] = true; if(k === 'pulo') buffer = 8; }
+const mapa = {arrowleft:'esq',a:'esq',arrowright:'dir',d:'dir',arrowup:'cima',w:'cima',arrowdown:'baixo',s:'baixo',' ':'pulo'};
+function aperta(k){ tecla[k] = true; if(k === 'pulo' || (k === 'cima' && !v3d)) buffer = 8; }
 addEventListener('keydown', e => {
   const n = e.key.toLowerCase();
   if(n === 'p' || n === 'escape') return pausar();
+  if(n === 'e' && !e.repeat) return virar();
   if(estado !== 'jogo' || !mapa[n]) return;
   e.preventDefault(); if(!e.repeat) aperta(mapa[n]);
 });
@@ -208,6 +251,7 @@ document.querySelectorAll('[data-t]').forEach(b => {
   b.addEventListener('contextmenu', e => e.preventDefault());
 });
 $('#pausa').onclick = e => { e.target.blur(); pausar(); };
+$('#virar').onclick = e => { e.target.blur(); virar(); };
 $('#som').onclick = e => { mudo = !mudo; e.target.textContent = mudo?'🔇':'🔊'; e.target.blur(); };
 
 let ultimo = 0, sobra = 0;
